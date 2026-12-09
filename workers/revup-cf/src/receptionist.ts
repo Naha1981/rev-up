@@ -7,6 +7,7 @@ import { menuBlock } from "./menu";
 // hourly/daily send caps and per-plan monthly AI reply allowances.
 import type { Pool } from "pg";
 import { getPreset } from "./presets";
+import { isTableBuzzMessage } from "./tablebuzz";
 
 const SANDBOX_ACCOUNT_ID = "6a180a034c7f364ffded3c9c";
 // Opted-in sandbox test numbers come from env (secret), never from the repo.
@@ -98,6 +99,7 @@ export async function handleZernioWebhook(db: Pool, env: any, payload: any): Pro
   let body = String(message.text || message.body || "").trim();
   const media: string[] = (message.attachments || []).map((a: any) => (typeof a === "string" ? a : a.url || a.mediaUrl || a.link || a.src || "")).filter(Boolean).slice(0, 10);
   if (!waId || (!body && !media.length)) return;
+  if (await isTableBuzzMessage(env, body, String((payload.conversation || {}).id || (payload.conversation || {}).conversationId || message.conversationId || ""))) return; // TableBuzz queue message on the shared number
   if (!body && media.length) body = `[${media.length} photo${media.length === 1 ? "" : "s"} received]`;
   const conv = payload.conversation || {};
   const convId = String(conv.id || conv.conversationId || "");
