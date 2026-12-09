@@ -73,6 +73,7 @@ import {ensureSpecialists,specialistSources,requiredEvidence,runSpecialist,speci
 import {TEAM_AGENTS} from "./socialteam";
 import { ensureSocialTeamSchema, teamPage, runResearcher, producePiece } from "./socialteam";
 import { QRCODE_LIB } from "./qrcodejs";
+import { CHANNELS, channelLabel, channelConnectUrl, syncChannels, publishPlatformPost, checkPublishStatus, verifyMedia } from "./social";
 export function md5(input: string): string { return SparkMD5.hash(input); }
 
 // ---------- html ----------
@@ -501,10 +502,10 @@ export async function journeyHubPage(kind:string,user:any,db:Pool,mem:any):Promi
     body=`<div class="next-action"><h2>Your upcoming bookings</h2><p>Confirm a time. Keep every job on track.</p><a href="/bookings">Open bookings</a></div><div class="tool-list">${toolRow('/quotes','Quotes to customers','Send a price and keep track of the answer')}</div>${disclosure(user._industry==='restaurant'?'Restaurant tools':'Other business tools',toolRow('/waitlist','Waitlist','Make space for waiting guests')+toolRow('/menu','Menu and specials','Dishes, prices, availability and sales')+toolRow('/orders','Customer orders','Confirm, prepare and hand over'))}`;
   } else if(kind==='growth'){
     title='Posts and reviews';intro='Show up for your next customer.';
-    body=`<div class="next-action"><h2>Your words. Your approval.</h2><p>Review posts before they are shared on your connected channels.</p><a href="/approvals">Review waiting posts</a></div><div class="tool-list">${toolRow('/posts','Social posts','Drafts, scheduled posts and published posts')}${toolRow('/reviews','Customer reviews','Request feedback and track review links')}</div>${disclosure('Create and organise content',toolRow('/posts/new','Write a post','Create a caption for your channels')+toolRow('/team','Content team','Research, writing and review')+toolRow('/media','Photos','Keep your business images together'))}${disclosure('Find your next opportunity',toolRow('/competitors','Competitor watch','Prices, promotions and opportunities')+toolRow('/radar','Industry ideas','Current stories and ideas for your business')+toolRow('/campaigns','Customer campaigns','Approved messages to consenting customers')+toolRow('/analytics','Results','Messages, posts and review link activity'))}`;
+    body=`<div class="next-action"><h2>Your words. Your approval.</h2><p>Review posts before they are shared on your connected channels.</p><a href="/approvals">Review waiting posts</a></div><div class="tool-list">${toolRow('/posts','Social posts','Drafts, scheduled posts and published posts')}${toolRow('/channels','Social channels','Connect Facebook, Instagram, TikTok, LinkedIn or YouTube')}${toolRow('/reviews','Customer reviews','Request feedback and track review links')}</div>${disclosure('Create and organise content',toolRow('/posts/new','Write a post','Create a caption for your channels')+toolRow('/team','Content team','Research, writing and review')+toolRow('/media','Photos','Keep your business images together'))}${disclosure('Find your next opportunity',toolRow('/competitors','Competitor watch','Prices, promotions and opportunities')+toolRow('/radar','Industry ideas','Current stories and ideas for your business')+toolRow('/campaigns','Customer campaigns','Approved messages to consenting customers')+toolRow('/analytics','Results','Messages, posts and review link activity'))}`;
   } else {
     title='Settings';intro='Make RevUp fit your business.';
-    body=`<div class="tool-list">${toolRow('/setup','Setup checklist','Your five steps to getting started')}${toolRow('/onboarding','Business details','Business type, website, hours and goals')}${toolRow('/receptionist/connect','WhatsApp connection','Connect your own business number')}${toolRow('/bookings','Calendar connection','Manage the calendar for your bookings')}${toolRow('/billing','Plan and payments','Monthly plan, payment link and status')}</div>${disclosure('More business tools',toolRow('/assistant','Your WhatsApp assistant','Private help for the business owner')+toolRow('/support','Help with your business','Answers grounded in your business records')+toolRow('/switch','Switch business','Choose a business you can access'))}<form method="post" action="/logout"><button class="link">Log out</button></form><p class="section-help"><a href="/legal/privacy/">Privacy</a> &nbsp; <a href="/legal/terms/">Terms</a></p>`;
+    body=`<div class="tool-list">${toolRow('/setup','Setup checklist','Your five steps to getting started')}${toolRow('/onboarding','Business details','Business type, website, hours and goals')}${toolRow('/receptionist/connect','WhatsApp connection','Connect your own business number')}${toolRow('/channels','Social channels','Connect the pages your approved posts go to')}${toolRow('/bookings','Calendar connection','Manage the calendar for your bookings')}${toolRow('/billing','Plan and payments','Monthly plan, payment link and status')}</div>${disclosure('More business tools',toolRow('/assistant','Your WhatsApp assistant','Private help for the business owner')+toolRow('/support','Help with your business','Answers grounded in your business records')+toolRow('/switch','Switch business','Choose a business you can access'))}<form method="post" action="/logout"><button class="link">Log out</button></form><p class="section-help"><a href="/legal/privacy/">Privacy</a> &nbsp; <a href="/legal/terms/">Terms</a></p>`;
   }
   return layout(title,`<p class="page-intro">${intro}</p>${recent}${body}`,user);
 }
@@ -1024,6 +1025,10 @@ export async function postsPage(db: Pool, user: any, mem: any): Promise<string> 
      LEFT JOIN social_accounts_social_account sa ON sa.id=pp.social_account_id
      WHERE p.workspace_id=$1
      GROUP BY p.id ORDER BY p.created_at DESC LIMIT 100`, [mem.workspace_id]);
+  const att = await db.query(
+    `SELECT pp.id, pp.status, pp.publish_error, p.title, sa.platform FROM composer_platform_post pp
+     JOIN composer_post p ON p.id=pp.post_id LEFT JOIN social_accounts_social_account sa ON sa.id=pp.social_account_id
+     WHERE p.workspace_id=$1 AND pp.status IN ('failed','publishing') ORDER BY pp.updated_at DESC LIMIT 20`, [mem.workspace_id]);
   const rows = r.rows.map((x: any) => {
     const linkedStatuses = (x.statuses || "").split(", ").filter(Boolean);
     // Match the shared composer model: a post without channel children is a draft.
@@ -1037,7 +1042,8 @@ export async function postsPage(db: Pool, user: any, mem: any): Promise<string> 
 <td data-label="Action">${allDraft ? `<form class="inline" method="post" action="/posts/${x.id}/submit"><button>Submit for review</button></form>` : ""}</td></tr>`;
   }).join("");
   return layout("Posts", `
-<p><a class="btn btn-primary" href="/posts/new">New post</a></p>
+<p><a class="btn btn-primary" href="/posts/new">New post</a> <a class="btn" href="/channels">Connect channels</a></p>
+${att.rows.length ? `<div class="card"><h2 style="margin-top:0">Needs attention</h2>${att.rows.map((a: any) => `<div style="margin:10px 0"><b>${esc(a.title || "(untitled)")}</b> on ${esc(channelLabel(a.platform || ""))}: <span class="pill ${a.status === "failed" ? "" : "ok"}">${esc(a.status)}</span><br><span class="mut">${esc(a.publish_error || "Waiting for the channel to confirm.")}</span><br><form class="inline" method="post" action="/posts/${a.id}/${a.status === "failed" ? "retry" : "check"}"><button>${a.status === "failed" ? "Try again" : "Check status"}</button></form></div>`).join("")}</div>` : ""}
 <style>
 .posts-table{width:100%}.posts-table td:first-child{min-width:0;overflow-wrap:anywhere}.posts-table td[data-label="When"]{font-variant-numeric:tabular-nums}
 @media(max-width:640px){
@@ -1213,6 +1219,18 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
 
     if(path==='/version')return versionResponse(req,env);
     if(path==='/health'||path==='/api/healthz')return healthResponse(req,()=>new Pool({connectionString:env.DATABASE_URL,max:1,connectionTimeoutMillis:5000,idleTimeoutMillis:0}));
+
+    const pubm = /^\/pub-media\/([0-9a-f-]{36})$/.exec(path);
+    if (pubm && req.method === "GET") {
+      const w = url.searchParams.get("w") || "", sg = url.searchParams.get("s") || "";
+      if (!/^[0-9a-f-]{36}$/.test(w) || !(await verifyMedia(env, pubm[1], w, sg))) return new Response("not found", { status: 404 });
+      const db = pool(env);
+      try {
+        const r = await db.query(`SELECT mime, data FROM cf_media WHERE id=$1 AND workspace_id=$2`, [pubm[1], w]);
+        if (!r.rows[0]) return new Response("not found", { status: 404 });
+        return new Response(new Uint8Array(r.rows[0].data), { headers: { "content-type": r.rows[0].mime, "cache-control": "private, max-age=600" } });
+      } finally { await db.end().catch(() => {}); }
+    }
 
     // Public tracked review redirect
     const rm = /^\/r\/([A-Za-z0-9_-]{6,12})$/.exec(path);
@@ -1591,12 +1609,82 @@ ${!err && conn?.status === "needs_attention" ? `<p class="bad">${esc(conn.last_e
 <div class="card"><h2 style="margin-top:0">Connect your own WhatsApp number</h2>
 <p class="mut">Three one-time steps. Your customers then chat with YOUR number, and the receptionist answers them with your business details.</p>
 <h3>1. Create your messaging account ${step > 1 ? '<span class="ok">&#10003;</span>' : ""}</h3>
-<p class="mut">Open a free account with our messaging partner, then copy your API key from its settings.</p>
+<p class="mut"><a class="btn" href="https://zernio.com" target="_blank" rel="noopener">Open your free messaging account</a></p>
+<p class="mut">Sign up there (it takes a minute), then come back to this page for step 2.</p>
 <h3>2. Paste your API key ${step > 2 ? '<span class="ok">&#10003;</span>' : ""}</h3>
+${conn && conn.status === "connected" ? "" : `<p class="mut">In your messaging account open <b>API keys</b>, press <b>Create API key</b>, and copy it. The key starts with <b>sk_</b> and is shown only once, so paste it here straight away.</p>`}
 ${conn && conn.status === "connected" ? `<p class="ok">Number connected: +${esc(conn.phone_number || "")}</p>` : `<form method="post"><input type="hidden" name="action" value="save_key"><label>API key<input name="api_key" required maxlength="200" autocomplete="off"></label><button>Save key</button></form>`}
+${!conn || conn.status === "needs_attention" ? `<h3>3. Connect WhatsApp</h3><p class="mut">This unlocks after your key is saved. You will scan a QR code with the WhatsApp app on your phone.</p>` : ""}
 ${conn && conn.status !== "connected" && conn.status !== "needs_attention" ? `<h3>3. Connect WhatsApp</h3><form method="post"><input type="hidden" name="action" value="start"><button class="btn btn-primary">Connect WhatsApp</button><p class="mut">You will scan a QR code with the WhatsApp app on your phone - the same way WhatsApp Web pairs.</p></form>` : ""}
 ${conn && conn.status === "connected" && conn.last_error ? `<p class="warn">${esc(conn.last_error)}</p>` : ""}
+<p class="mut">Want to post to Facebook, Instagram, TikTok, LinkedIn or YouTube too? <a href="/channels">Connect your social channels</a>.</p>
 </div>`, user));
+      }
+
+
+      if (path === "/channels") {
+        const connQ = await db.query(`SELECT * FROM receptionist_tenantmessagingconnection WHERE workspace_id=$1 LIMIT 1`, [mem.workspace_id]);
+        const conn = connQ.rows[0];
+        const msg = url.searchParams.get("msg") || "", err = url.searchParams.get("err") || "";
+        if (req.method === "POST") {
+          const f = await formData(req);
+          if (f.action === "save_key") {
+            const key = (f.api_key || "").trim();
+            if (!key) return redirect("/channels?err=" + encodeURIComponent("Paste the key from your messaging account first."));
+            const v = await validateTenantKey(key, mem.workspace_id, mem.workspace_name);
+            if (v.error) return redirect("/channels?err=" + encodeURIComponent(v.error));
+            await saveTenantKey(db, crypto.randomUUID(), mem.workspace_id, key, v.profileId, env);
+            return redirect("/channels?msg=" + encodeURIComponent("Key saved. Now choose a channel to connect."));
+          }
+          if (f.action === "connect") {
+            if (!conn || !conn.profile_id || conn.status === "needs_attention") return redirect("/channels?err=" + encodeURIComponent("Save your API key first."));
+            const slug = CHANNELS.find((c) => c.slug === f.channel)?.slug;
+            if (!slug) return redirect("/channels?err=" + encodeURIComponent("Choose one of the listed channels."));
+            const cb = `${base}/channels/callback?ws=${mem.workspace_id}&u=${user.id}&p=${conn.profile_id}`;
+            let authUrl = "";
+            try { authUrl = await channelConnectUrl(await decryptTenantKey(conn.api_key, env), conn.profile_id, slug, cb); }
+            catch (e: any) { return redirect("/channels?err=" + encodeURIComponent(await connectFailure(db, mem.workspace_id, e?.status))); }
+            return new Response(null, { status: 303, headers: { location: authUrl } });
+          }
+          if (f.action === "refresh") {
+            if (!conn || !conn.profile_id) return redirect("/channels?err=" + encodeURIComponent("Save your API key first."));
+            try { const n = await syncChannels(db, await decryptTenantKey(conn.api_key, env), mem.workspace_id, conn.profile_id); return redirect("/channels?msg=" + encodeURIComponent(n ? `${n} channel${n === 1 ? "" : "s"} up to date.` : "No channels connected yet.")); }
+            catch (e: any) { return redirect("/channels?err=" + encodeURIComponent(await connectFailure(db, mem.workspace_id, e?.status))); }
+          }
+          return redirect("/channels");
+        }
+        const accs = await db.query(`SELECT platform, account_name, account_handle, connection_status FROM social_accounts_social_account WHERE workspace_id=$1 AND provider='zernio' AND connection_status='connected' ORDER BY platform, account_name`, [mem.workspace_id]);
+        const have = accs.rows.map((a: any) => `<li><b>${esc(channelLabel(a.platform))}</b> <span class="mut">${esc(a.account_name)}${a.account_handle ? " (" + esc(a.account_handle) + ")" : ""}</span> <span class="pill ok">connected</span></li>`).join("");
+        const keyOk = conn && conn.profile_id && conn.status !== "needs_attention";
+        return html(layout("Social channels", `
+${msg ? `<p class="ok">${esc(msg)}</p>` : ""}${err ? `<p class="bad">${esc(err)}</p>` : ""}
+${conn?.status === "needs_attention" ? `<p class="bad">${esc(conn.last_error || "Paste a fresh messaging key to reconnect.")}</p>` : ""}
+<div class="card"><h2 style="margin-top:0">Connect your social channels</h2>
+<p class="mut">Posts you approve are published to the channels you connect here, on your own accounts. Nothing is posted until you press Approve.</p>
+<h3>1. Your messaging account ${keyOk ? '<span class="ok">&#10003;</span>' : ""}</h3>
+${keyOk ? `<p class="ok">Key saved.</p>` : `<p class="mut"><a class="btn" href="https://zernio.com" target="_blank" rel="noopener">Open your free messaging account</a></p>
+<p class="mut">In it open <b>API keys</b>, press <b>Create API key</b>, and copy it. The key starts with <b>sk_</b> and is shown only once.</p>
+<form method="post"><input type="hidden" name="action" value="save_key"><label>API key<input name="api_key" required maxlength="200" autocomplete="off"></label><button>Save key</button></form>`}
+<h3>2. Choose a channel</h3>
+${keyOk ? `<div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">${CHANNELS.map((c) => `<form method="post"><input type="hidden" name="action" value="connect"><input type="hidden" name="channel" value="${c.slug}"><button class="btn btn-primary" style="width:100%;min-height:44px">Connect ${c.label}</button></form>`).join("")}</div>
+<p class="mut">You sign in to the channel on its own page, then come straight back here. Instagram, TikTok and YouTube posts need an image or video attached.</p>` : `<p class="mut">This unlocks after your key is saved.</p>`}
+<h3>Connected channels</h3>
+${have ? `<ul>${have}</ul>` : `<p class="mut">None yet. New posts stay as drafts until a channel is connected.</p>`}
+${keyOk ? `<form method="post"><input type="hidden" name="action" value="refresh"><button>Refresh list</button></form>` : ""}
+</div>`, user));
+      }
+
+      if (path === "/channels/callback") {
+        const ws = url.searchParams.get("ws") || "", u = url.searchParams.get("u") || "", p = url.searchParams.get("p") || "";
+        if (ws !== mem.workspace_id || u !== user.id) return html(layout("Social channels", `<p class="bad">The connection did not match this business. Please try again.</p>`, user), 400);
+        const connQ = await db.query(`SELECT * FROM receptionist_tenantmessagingconnection WHERE workspace_id=$1 LIMIT 1`, [ws]);
+        const conn = connQ.rows[0];
+        if (!conn || p !== conn.profile_id) return redirect("/channels?err=" + encodeURIComponent("Your connection session expired. Please try again."));
+        if (url.searchParams.get("error")) return redirect("/channels?err=" + encodeURIComponent("The connection was cancelled before it finished. Nothing was connected."));
+        try {
+          const n = await syncChannels(db, await decryptTenantKey(conn.api_key, env), ws, conn.profile_id);
+          return redirect("/channels?" + (n ? "msg" : "err") + "=" + encodeURIComponent(n ? "Connected. New posts can now go to this channel." : "The channel did not finish connecting. Please try again."));
+        } catch (e: any) { return redirect("/channels?err=" + encodeURIComponent("We could not confirm the connection yet. Press Refresh list in a moment.")); }
       }
 
       if (path === "/receptionist/connect/callback") {
@@ -1994,7 +2082,7 @@ ${msg ? `<p class="ok">${esc(msg)}</p>` : ""}${err ? `<p class="bad">${esc(err)}
              VALUES($1,$2,NULL,$3,$4,'from the social media team',now())`, [crypto.randomUUID(), postId, user.id, moved ? 'submitted' : 'draft_saved']);
           await client.query(`UPDATE socialteam_piece SET status=$2, updated_at=now() WHERE id=$1 AND workspace_id=$3`, [piece.id, moved ? 'sent_for_approval' : 'draft_saved', mem.workspace_id]);
           await client.query("COMMIT");
-          return redirect(moved ? "/approvals" : "/team?msg=" + encodeURIComponent("Saved as a post draft - connect a social account to send it for approval."));
+          return redirect(moved ? "/approvals" : "/team?msg=" + encodeURIComponent("Saved as a post draft - connect a social channel on the Channels page to send it for approval."));
         } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
       }
 
@@ -2362,8 +2450,8 @@ ${msg ? `<p class="ok">${esc(msg)}</p>` : ""}${err ? `<p class="bad">${esc(err)}
       }
 
       if (path === "/approvals") {
-        const created = url.searchParams.get("done");
-        return html(await approvalsPage(db, user, mem, created ? `Post ${STATUS_LABELS[created] || created}.` : ""));
+        const created = url.searchParams.get("done"), note = url.searchParams.get("note");
+        return html(await approvalsPage(db, user, mem, note ? note.slice(0, 300) : created ? `Post ${STATUS_LABELS[created] || created}.` : ""));
       }
 
       const am = /^\/approvals\/([0-9a-f-]{36})\/(approve|reject)$/.exec(path);
@@ -2371,6 +2459,7 @@ ${msg ? `<p class="ok">${esc(msg)}</p>` : ""}${err ? `<p class="bad">${esc(err)}
         const [, ppId, action] = am;
         const target = action === "approve" ? "approved" : "rejected";
         const client = await db.connect();
+        let doneTarget = "";
         try {
           await client.query("BEGIN");
           const cur = await client.query(
@@ -2393,8 +2482,19 @@ ${msg ? `<p class="ok">${esc(msg)}</p>` : ""}${err ? `<p class="bad">${esc(err)}
              VALUES($1,$2,$3,$4,$5,'',now())`,
             [crypto.randomUUID(), pp.post_id, ppId, user.id, target]);
           await client.query("COMMIT");
-          return redirect(`/approvals?done=${target}`);
+          doneTarget = target;
         } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+        if (doneTarget === "approved") {
+          const r = await publishPlatformPost(db, env, mem.workspace_id, ppId, base);
+          return redirect(`/approvals?note=${encodeURIComponent(r.status === "published" ? r.message : r.status === "publishing" ? r.message : "Approved, but it did not publish. " + r.message)}`);
+        }
+        return redirect(`/approvals?done=${doneTarget}`);
+      }
+
+      const rtm = /^\/posts\/([0-9a-f-]{36})\/(retry|check)$/.exec(path);
+      if (rtm && req.method === "POST") {
+        const r = rtm[2] === "retry" ? await publishPlatformPost(db, env, mem.workspace_id, rtm[1], base) : await checkPublishStatus(db, env, mem.workspace_id, rtm[1]);
+        return redirect("/posts?msg=" + encodeURIComponent(r.message));
       }
 
       if (path === "/billing") return html(await billingPage(db, user, mem, base, env));
