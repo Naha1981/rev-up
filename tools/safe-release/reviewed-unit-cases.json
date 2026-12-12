@@ -217,6 +217,7 @@
  "test::password-only Worker login allows only explicit authenticator-disabled accounts",
  "test::pkceS256: RFC 7636 appendix B vector",
  "test::plaintext cannot masquerade as encrypted tenant key",
+ "test::platform execution context never replaces injected pool factory",
  "test::popiaSnippet: caps length, collapses whitespace",
  "test::post draft with no selected image adds no attachment",
  "test::post drafting keeps the selected image in both forms",
