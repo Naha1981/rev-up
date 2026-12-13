@@ -1438,6 +1438,14 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
       );
     }
 
+    // IndexNow key file. The key is public by design: it proves this host is
+    // allowed to submit its own URLs to Bing, Yandex and Seznam.
+    if (req.method === "GET" && path === "/81534cab06ce8ce68caaef96aa11f636.txt") {
+      return new Response("81534cab06ce8ce68caaef96aa11f636", {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+      });
+    }
+
     // everything below needs auth
     const db = pool(env);
     try {
