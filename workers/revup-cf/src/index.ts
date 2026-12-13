@@ -1175,7 +1175,7 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
         await db.end().catch(() => {});
         const dest = r.rows[0]?.target_url || "https://revup.nahalabs.co.za/?ref=" + slug;
         return new Response(null, { status: 302, headers: { location: dest } });
-      } catch { await db.end().catch(() => {}); return redirect("/"); }
+      } catch { await db.end().catch(() => {}); return new Response(null, { status: 302, headers: { location: "https://revup.nahalabs.co.za/?ref=" + slug } }); }
     }
 
     if ((path === "/webhooks/zernio" || path === "/webhooks/zernio/") && req.method === "POST") {
