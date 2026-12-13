@@ -1426,6 +1426,18 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
       return body ? html(layout("Your industry",body).replace("<h1>Your industry</h1>","")) : html(layout("Industry not found",'<p>That industry is not in the current list.</p><a href="/industries">Choose an industry</a>'),404);
     }
 
+    // Public sitemap: the landing page and the industry pages are the only
+    // pages a stranger can read without an account, so they are the only ones
+    // worth indexing. Built from INDUSTRIES so it cannot drift from the pages.
+    if (req.method === "GET" && path === "/sitemap.xml") {
+      const sitemapPaths = ["/", "/industries", ...INDUSTRIES.map(([id]) => `/industries/${id}`)];
+      const body = sitemapPaths.map((p) => `  <url><loc>${base}${p}</loc></url>`).join("\n");
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`,
+        { headers: { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" } }
+      );
+    }
+
     // everything below needs auth
     const db = pool(env);
     try {
