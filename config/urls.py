@@ -15,8 +15,75 @@ from apps.receptionist import views as receptionist_views
 from apps.workspaces import payfast_views
 
 
+REVUP_INDUSTRY_SLUGS = (
+    "aesthetics",
+    "auto-electrician",
+    "auto-workshop",
+    "catering",
+    "container-transport",
+    "dental",
+    "electrician",
+    "financial-broker",
+    "funeral",
+    "gates-access",
+    "general",
+    "hvac",
+    "legal",
+    "mobile-mechanic",
+    "panel-beater",
+    "pest-control",
+    "plumber",
+    "pool",
+    "property-maintenance",
+    "property-management",
+    "real-estate",
+    "restaurant",
+    "roofing",
+    "security",
+    "solar",
+    "towing",
+    "trades",
+)
+
+# Paths that are the product itself (workspaces, accounts, billing) rather than
+# marketing pages. Crawlers are kept out of these so the index holds the pages a
+# stranger can actually read.
+ROBOTS_DISALLOW = (
+    "/accounts/",
+    "/admin/",
+    "/api/",
+    "/billing/",
+    "/health/",
+    "/inbox/",
+    "/internal/",
+    "/members/",
+    "/organizations/",
+    "/platform-admin/",
+    "/r/",
+    "/settings/",
+    "/social-accounts/",
+    "/workspaces/",
+)
+
+
 def robots_txt(request):
-    return HttpResponse("User-agent: *\nDisallow: /\n", content_type="text/plain")
+    lines = ["User-agent: *", "Allow: /"]
+    lines += [f"Disallow: {p}" for p in ROBOTS_DISALLOW]
+    lines += ["", "Sitemap: https://revup.nahalabs.co.za/sitemap.xml", ""]
+    return HttpResponse("\n".join(lines), content_type="text/plain")
+
+
+def sitemap_xml(request):
+    """The public marketing pages: the landing page and the industry pages."""
+    base = "https://revup.nahalabs.co.za"
+    urls = [base + "/", base + "/industries"] + [f"{base}/industries/{slug}" for slug in REVUP_INDUSTRY_SLUGS]
+    body = "".join(f"  <url><loc>{u}</loc></url>\n" for u in urls)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{body}</urlset>\n"
+    )
+    return HttpResponse(xml, content_type="application/xml; charset=utf-8")
 
 
 from apps.api.api import api as agent_api
@@ -34,6 +101,7 @@ urlpatterns = [
     path("billing/payfast/cancel/", payfast_views.payfast_cancel, name="payfast_cancel"),
     path("r/<str:code>/", receptionist_views.review_redirect, name="review_redirect"),
     path("robots.txt", robots_txt, name="robots_txt"),
+    path("sitemap.xml", sitemap_xml, name="sitemap_xml"),
     path("accounts/", include("apps.accounts.urls")),
     path("accounts/", include("allauth.urls")),
     path("organizations/", include("apps.organizations.urls")),
