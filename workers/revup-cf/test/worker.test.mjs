@@ -368,9 +368,12 @@ test('login offers password recovery', async () => {
   const {loginPage} = await import('../dist-test/index.mjs');
   assert.match(loginPage(),/href="\/forgot-password"/);
 });
-test('recovery uses the established shared-database flow, no caller-controlled redirect', async () => {
+test('forgot password serves the real request form, never a caller-controlled redirect', async () => {
   const r=await worker.fetch(new Request('https://revup.nahalabs.co.za/forgot-password?next=https://evil.invalid'),{},{});
-  assert.equal(r.status,503);assert.equal(r.headers.get('location'),null);assert.equal(r.headers.get('cache-control'),'no-store');
+  assert.equal(r.status,200);assert.equal(r.headers.get('location'),null);assert.equal(r.headers.get('cache-control'),'no-store');
+  const h=await r.text();assert.match(h,/action="\/forgot-password"/);assert.match(h,/name="csrf" value="[a-f0-9]{64}"/);assert.match(h,/name="email"/);
+  const post=await worker.fetch(new Request('https://revup.nahalabs.co.za/forgot-password',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'email=a%40b.invalid'}),{},{});
+  assert.equal(post.status,403);assert.equal(post.headers.get('location'),null);
 });
 for (const [path,title] of [['terms','Terms of Service'],['privacy','Privacy Policy']]) {
  test(`public ${path} accessible signed out`,async()=>{

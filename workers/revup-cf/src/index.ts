@@ -1,4 +1,5 @@
 import {isRecoveryPath,isRecoveryAsset,recoveryResponse,hostedRecoveryService,type RecoveryService} from "./recovery-route";
+import {RESET_PATH,resetSecret,appOrigin,makeResetToken,parseResetToken,verifyResetToken,sendResetEmail,passwordProblem} from "./password-reset";
 import {recordSignupAlert,ownerSignupAlerts} from './signup-alerts';
 import {queueReceptionistWebhook,type ContinuationContext} from './receptionist-continuation';
 import {securityResponse} from './security-headers';
@@ -28,6 +29,10 @@ import { waitlistAdd, waitlistExpire, waitlistAction, loyaltySettings, loyaltyAc
 interface Env extends RuntimeProofEnv {
   RECOVERY_SERVICE?: RecoveryService;
   RECOVERY_BACKEND_ORIGIN?: string;
+  RESET_TOKEN_SECRET?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
+  APP_ORIGIN?: string;
   VAULT_MASTER_KEY?: string;
   DATABASE_URL: string;
   GOOGLE_CALENDAR_CLIENT_ID?: string;
@@ -140,8 +145,8 @@ label{font-size:15px;font-weight:500;color:var(--ink2);display:block}
 label input:not([type=checkbox]),label select,label textarea{display:block;width:100%;margin-top:6px}
 ${user ? JOURNEY_CSS + COMMAND_CSS + LEGIBILITY_CSS + SETUP_CSS + FINISH_CSS : ""}</style></head><body><a class="skip-link" href="#main-content">Skip to content</a><div class="wrap">${nav}<main id="main-content">${user && user._path && !["/","/customers","/work","/growth","/settings","/setup","/business-type"].includes(user._path) ? `<a class="back-link" href="${["/inbox","/frontdesk","/waitlist","/loyalty","/prospects","/wifi-card"].some(p=>user._path.startsWith(p))?"/customers":["/bookings","/quotes","/menu","/orders"].some(p=>user._path.startsWith(p))?"/work":["/posts","/reviews","/approvals","/team","/media","/analytics","/radar","/competitors","/campaigns"].some(p=>user._path.startsWith(p))?"/growth":"/settings"}">‹ ${["/inbox","/frontdesk","/waitlist","/loyalty","/prospects","/wifi-card"].some(p=>user._path.startsWith(p))?"Customers":["/bookings","/quotes","/menu","/orders"].some(p=>user._path.startsWith(p))?"Bookings and quotes":["/posts","/reviews","/approvals","/team","/media","/analytics","/radar","/competitors","/campaigns"].some(p=>user._path.startsWith(p))?"Posts and reviews":"Settings"}</a>` : ""}${title ? `<h1>${esc(title)}</h1>` : ""}${body}</main></div>${user ? JOURNEY_SCRIPT + commandPalette() : ""}<script>(function(){document.querySelectorAll('input[type="password"]').forEach(function(inp){var w=document.createElement('span');w.style.cssText='position:relative;display:block';inp.parentNode.insertBefore(w,inp);w.appendChild(inp);inp.style.paddingRight='48px';var b=document.createElement('button');b.type='button';b.textContent='Show';b.setAttribute('aria-label','Show password');b.setAttribute('aria-pressed','false');b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);min-width:44px;min-height:44px;background:none;border:none;color:var(--ink2);font:inherit;cursor:pointer;padding:0';b.addEventListener('click',function(){var t=inp.type==='password';inp.type=t?'text':'password';b.textContent=t?'Hide':'Show';b.setAttribute('aria-label',t?'Hide password':'Show password');b.setAttribute('aria-pressed',String(t));});w.appendChild(b);});})();</script></body></html>`;
 }
-export function html(body: string, status = 200): Response {
-  return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+export function html(body: string, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
 }
 export function json(o: any, status = 200): Response {
   return new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
@@ -198,6 +203,58 @@ export async function rateLimitExceeded(db: Pool, bucket: string, req: Request, 
 export function sessionCookie(token: string): string {
   return `cf_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${14 * 86400}`;
 }
+
+// ---------- counters ----------
+// cf_ratelimit already exists for the login/signup budgets. These helpers give
+// the same table an hour-scoped key so a limit can expire in an hour rather
+// than a day.
+export function hourBucket(d = new Date()): string { return d.toISOString().slice(0, 13); }
+export async function bumpKey(db: Pool, key: string): Promise<number> {
+  const r = await db.query(
+    `INSERT INTO cf_ratelimit(key,count) VALUES($1,1) ON CONFLICT (key) DO UPDATE SET count=cf_ratelimit.count+1 RETURNING count`, [key]);
+  return Number(r.rows[0].count);
+}
+export async function keyCount(db: Pool, key: string): Promise<number> {
+  const r = await db.query(`SELECT count FROM cf_ratelimit WHERE key=$1`, [key]);
+  return r.rows[0] ? Number(r.rows[0].count) : 0;
+}
+export async function clearKey(db: Pool, key: string): Promise<void> {
+  await db.query(`DELETE FROM cf_ratelimit WHERE key=$1`, [key]);
+}
+
+// ---------- csrf ----------
+// Double-submit token: a random value in a SameSite cookie, echoed in the form
+// and compared on POST. The Origin header is checked too when the browser
+// sends one. Cookies are HttpOnly because the page renders the field
+// server-side; no script needs to read the value.
+export const CSRF_COOKIE = "cf_csrf";
+function randomHex(bytes = 32): string {
+  const b = new Uint8Array(bytes); crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+export function csrfToken(req: Request): string {
+  const m = /(?:^|;\s*)cf_csrf=([a-f0-9]{64})/.exec(req.headers.get("cookie") || "");
+  return m ? m[1] : randomHex(32);
+}
+export function csrfCookie(token: string): string {
+  return `cf_csrf=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${12 * 3600}`;
+}
+export function csrfInput(token: string): string {
+  return `<input type="hidden" name="csrf" value="${token}">`;
+}
+export function csrfValid(req: Request, form: Record<string, string>): boolean {
+  const cookie = csrfToken(req), sent = String(form.csrf || "");
+  if (sent.length !== 64 || cookie.length !== 64) return false;
+  let diff = 0;
+  for (let i = 0; i < 64; i++) diff |= sent.charCodeAt(i) ^ cookie.charCodeAt(i);
+  if (diff !== 0) return false;
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try { if (new URL(origin).origin !== new URL(req.url).origin) return false; } catch { return false; }
+  }
+  return true;
+}
+const NO_STORE = (token: string) => ({ "set-cookie": csrfCookie(token), "cache-control": "no-store" });
 // Django BCryptSHA256: bcrypt(base64(sha256(pw))). pgcrypto crypt() only accepts
 // $2a$ salts, so swap the $2b$ prefix — identical output for ASCII inputs.
 export const VERIFY_SQL = `SELECT crypt(encode(digest($1,'sha256'),'hex'), '$2a$' || substring($2 from 5)) = '$2a$' || substring($2 from 5) AS ok`;
@@ -412,9 +469,10 @@ ${err ? `<p class="bad">${esc(err)}</p>` : ""}
 <button>Send enquiry</button></form></div>`);
 
 // ---------- pages ----------
-export const signupPage = (err = "", industry = "") => layout("Create your RevUp account", `
+export const signupPage = (err = "", industry = "", csrf = "") => layout("Create your RevUp account", `
 ${err ? `<p class="bad">${esc(err)}</p>` : ""}
 <div class="card"><form method="post" action="/signup">
+${csrf ? csrfInput(csrf) : ""}
 <input type="hidden" name="industry" value="${esc(INDUSTRIES.some(([id])=>id===industry)?industry:'')}">
 <label>Your name<input name="name" required maxlength="150"></label>
 <label>Email<input name="email" type="email" required maxlength="254"></label>
@@ -426,14 +484,125 @@ ${err ? `<p class="bad">${esc(err)}</p>` : ""}
 <p class="mut">One monthly price from day one - no setup fee. Choose your plan during setup and activate it with your first payment.</p>
 </form></div>`);
 
-export const loginPage = (err = "") => layout("Log in to RevUp", `
+export const loginPage = (err = "", csrf = "", notice = "") => layout("Log in to RevUp", `
 ${err ? `<p class="bad">${esc(err)}</p>` : ""}
+${notice ? `<p class="ok">${esc(notice)}</p>` : ""}
 <div class="card"><form method="post" action="/login">
+${csrf ? csrfInput(csrf) : ""}
 <label>Email<input name="email" type="email" required></label>
 <label>Password<input name="password" type="password" required></label>
 <button>Log in</button>
 <p style="margin-top:16px"><a style="color:var(--ink2);text-decoration:underline" href="/forgot-password">Forgot your password?</a></p>
 </form></div>`);
+
+// ---------- password recovery pages ----------
+export const forgotPage = (err = "", csrf = "") => layout("Reset your RevUp password", `
+${err ? `<p class="bad">${esc(err)}</p>` : ""}
+<div class="card"><h2>Reset your password</h2>
+<p class="mut">Enter the email you signed up with and we will send you a link to set a new password.</p>
+<form method="post" action="/forgot-password">
+${csrf ? csrfInput(csrf) : ""}
+<label>Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
+<button>Send reset link</button>
+</form>
+<p class="mut"><a style="color:var(--ink2);text-decoration:underline" href="/login">Back to log in</a></p></div>`);
+
+export const forgotSentPage = () => layout("Check your email", `
+<div class="card"><h2>Check your email</h2>
+<p>If that email has a RevUp account, a reset link is on its way. It works once and expires in 1 hour.</p>
+<p class="mut">Nothing arrived? Check your spam folder, then <a style="color:var(--ink2);text-decoration:underline" href="/forgot-password">try again</a>.</p></div>`);
+
+export const resetPage = (token: string, csrf = "", err = "") => layout("Set a new password", `
+${err ? `<p class="bad">${esc(err)}</p>` : ""}
+<div class="card"><h2>Set a new password</h2>
+<form method="post" action="${RESET_PATH}${esc(token)}">
+${csrf ? csrfInput(csrf) : ""}
+<label>New password<input name="password" type="password" autocomplete="new-password" required minlength="8" aria-describedby="new-password-help"></label>
+<label>Confirm new password<input name="password2" type="password" autocomplete="new-password" required minlength="8"></label>
+<p id="new-password-help" class="mut">Use at least 8 characters. You will be signed out on every device.</p>
+<button>Save new password</button></form></div>`);
+
+export const resetInvalidPage = () => layout("Link expired", `
+<div class="card"><h2>That link is invalid or has expired</h2>
+<p>Reset links work once and expire after an hour.</p>
+<p><a class="btn btn-primary" href="/forgot-password">Send a new link</a></p></div>`);
+
+// ---------- password recovery routes ----------
+const RECOVERY_UNCONFIGURED = () => new Response(
+  "Password recovery is not set up on this deployment yet. Nothing has changed.",
+  { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "60" } });
+
+export async function handleForgotPassword(req: Request, env: Env): Promise<Response> {
+  const token = csrfToken(req);
+  if (req.method === "GET") return html(forgotPage("", token), 200, NO_STORE(token));
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, POST" } });
+  const f = await formData(req);
+  if (!csrfValid(req, f)) { const t = csrfToken(req); return html(forgotPage("Your page expired. Please try again.", t), 403, NO_STORE(t)); }
+  const secret = resetSecret(env);
+  if (!secret) { console.error("password reset: no RESET_TOKEN_SECRET or DJANGO_SECRET_KEY on the Worker"); return RECOVERY_UNCONFIGURED(); }
+  if (!(env.RESEND_API_KEY || "").trim()) { console.error("password reset: RESEND_API_KEY missing on the Worker"); return RECOVERY_UNCONFIGURED(); }
+  const email = String(f.email || "").trim().toLowerCase().slice(0, 254);
+  const db = pool(env);
+  try {
+    const ipKey = `forgot-ip:${(req.headers.get("cf-connecting-ip") || "unknown").slice(0, 64)}:${hourBucket()}`;
+    if (await keyCount(db, ipKey) >= 5) { const t = csrfToken(req); return html(forgotPage("Too many reset requests from this network. Try again in an hour.", t), 429, NO_STORE(t)); }
+    await bumpKey(db, ipKey);
+    // A per-address cap keeps one inbox from being mail-bombed, while the reply
+    // below stays identical for unknown addresses so accounts cannot be probed.
+    const mailKey = `forgot-mail:${await sha256hex(email)}:${hourBucket()}`;
+    if (email && (await keyCount(db, mailKey)) < 3) {
+      await bumpKey(db, mailKey);
+      const u = await db.query(
+        `SELECT id,email,password FROM accounts_user WHERE lower(email)=$1 AND is_active AND password LIKE 'bcrypt_sha256$%'`, [email]);
+      const row = u.rows[0];
+      if (row) {
+        const link = `${appOrigin(env, req)}${RESET_PATH}${await makeResetToken(secret, row.id, row.password)}`;
+        const sent = await sendResetEmail(env, row.email, link);
+        if (!sent.ok) console.error("password reset: send failed", sent.error);
+      }
+    }
+    return html(forgotSentPage(), 200, NO_STORE(csrfToken(req)));
+  } catch (e: any) {
+    console.error("password reset: request failed", String(e).slice(0, 200));
+    return html(forgotSentPage(), 200, NO_STORE(csrfToken(req)));
+  } finally { await db.end().catch(() => {}); }
+}
+
+export async function handleResetPassword(req: Request, env: Env, token: string): Promise<Response> {
+  const csrf = csrfToken(req);
+  const secret = resetSecret(env);
+  const parts = parseResetToken(token);
+  if (!secret || !parts) return html(resetInvalidPage(), 400, NO_STORE(csrf));
+  if (req.method === "GET") {
+    const db = pool(env);
+    try {
+      const u = await db.query(`SELECT id,password FROM accounts_user WHERE id=$1 AND is_active`, [parts.userId]);
+      const row = u.rows[0];
+      if (!row || !(await verifyResetToken(secret, token, row.password))) return html(resetInvalidPage(), 400, NO_STORE(csrf));
+      return html(resetPage(token, csrf), 200, NO_STORE(csrf));
+    } finally { await db.end().catch(() => {}); }
+  }
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, POST" } });
+  const f = await formData(req);
+  if (!csrfValid(req, f)) return html(resetPage(token, csrf, "Your page expired. Please try again."), 403, NO_STORE(csrf));
+  const problem = passwordProblem(String(f.password || ""));
+  if (problem) return html(resetPage(token, csrf, problem), 400, NO_STORE(csrf));
+  if (String(f.password) !== String(f.password2 || "")) return html(resetPage(token, csrf, "The two passwords do not match."), 400, NO_STORE(csrf));
+  const db = pool(env);
+  try {
+    const u = await db.query(`SELECT id,password FROM accounts_user WHERE id=$1 AND is_active`, [parts.userId]);
+    const row = u.rows[0];
+    if (!row || !(await verifyResetToken(secret, token, row.password))) return html(resetInvalidPage(), 400, NO_STORE(csrf));
+    const h = await db.query(MAKE_HASH_SQL, [String(f.password)]);
+    // The password hash is part of the condition: two people using the same link
+    // cannot both win, and a link used once can never be used again.
+    const upd = await db.query(
+      `UPDATE accounts_user SET password=$1, updated_at=now() WHERE id=$2 AND password=$3 RETURNING id`, [h.rows[0].hash, row.id, row.password]);
+    if (!upd.rows[0]) return html(resetInvalidPage(), 409, NO_STORE(csrf));
+    await db.query(`DELETE FROM cf_sessions WHERE user_id=$1`, [row.id]);
+    return new Response(null, { status: 303, headers: { location: "/login?reset=done", "set-cookie": csrfCookie(csrf) } });
+  } finally { await db.end().catch(() => {}); }
+}
 
 function statusLabel(s: string): string { return s === "active" ? "active" : "activation pending"; }
 export async function journeyStatus(db: Pool, mem: any): Promise<any> {
@@ -1275,8 +1444,12 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
       try { return await handlePayfastItn(db, env, req); } finally { await db.end().catch(() => {}); }
     }
 
-    // Reuse the existing shared-database recovery flow, including its email,
-    // expiring tokens and single-use checks. Do not invent a second reset system.
+    // Password recovery is served by the Worker itself. It used to be proxied to
+    // a Django host that is no longer up, which left every locked-out customer
+    // with a 503. Legacy /accounts/password/reset/ links still proxy when a
+    // recovery host is configured; the live journey no longer depends on it.
+    if (path === "/forgot-password" || path === "/forgot-password/") return await handleForgotPassword(req, env);
+    if (path.startsWith(RESET_PATH)) return await handleResetPassword(req, env, path.slice(RESET_PATH.length).replace(/\/+$/, ""));
     if (isRecoveryPath(path)||isRecoveryAsset(path)) return recoveryResponse(req,env.RECOVERY_SERVICE||hostedRecoveryService(env.RECOVERY_BACKEND_ORIGIN));
     if(path === "/accounts/login/" && req.method === "GET") return redirect("/login");
     if ((path === "/legal/terms/" || path === "/legal/privacy/") && req.method === "GET") {
@@ -1285,21 +1458,22 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
     }
 
     if (path === "/signup") {
-      if (req.method === "GET") return html(signupPage("",url.searchParams.get("industry")||""));
+      if (req.method === "GET") { const t = csrfToken(req); return html(signupPage("",url.searchParams.get("industry")||"",t), 200, NO_STORE(t)); }
       {
         const rl = pool(env);
-        try { if (await rateLimited(rl, "signup", req, 10)) { await rl.end().catch(() => {}); return html(signupPage("Too many signups from this network today - please try again tomorrow."), 429); } await rl.end().catch(() => {}); }
+        try { if (await rateLimited(rl, "signup", req, 10)) { await rl.end().catch(() => {}); const t = csrfToken(req); return html(signupPage("Too many signups from this network today - please try again tomorrow.", "", t), 429, NO_STORE(t)); } await rl.end().catch(() => {}); }
         catch { await rl.end().catch(() => {}); }
       }
       const f = await formData(req);
+      if (!csrfValid(req, f)) { const t = csrfToken(req); return html(signupPage("Your page expired. Please try again.", String(f.industry || ""), t), 403, NO_STORE(t)); }
       const selectedIndustry=INDUSTRIES.some(([id])=>id===f.industry)?f.industry:"";
       const db = pool(env);
       try {
-        if (!f.email || !f.password || !f.name || !f.business) return html(signupPage("All fields are required."), 400);
-        if ((f.password || "").length < 8) return html(signupPage("Password must be at least 8 characters."), 400);
+        if (!f.email || !f.password || !f.name || !f.business) { const t = csrfToken(req); return html(signupPage("All fields are required.", String(f.industry || ""), t), 400, NO_STORE(t)); }
+        if ((f.password || "").length < 8) { const t = csrfToken(req); return html(signupPage("Password must be at least 8 characters.", String(f.industry || ""), t), 400, NO_STORE(t)); }
         const email = f.email.trim().toLowerCase();
         const dupe = await db.query(`SELECT 1 FROM accounts_user WHERE lower(email)=$1`, [email]);
-        if (dupe.rows[0]) return html(signupPage("An account with this email already exists. Log in instead."), 400);
+        if (dupe.rows[0]) { const t = csrfToken(req); return html(signupPage("An account with this email already exists. Log in instead.", String(f.industry || ""), t), 400, NO_STORE(t)); }
         const h = await db.query(MAKE_HASH_SQL, [f.password]);
         const userId = crypto.randomUUID(), orgId = crypto.randomUUID(), wsId = crypto.randomUUID();
         const ref = "RU-" + orgId.replace(/-/g, "").slice(0, 8).toUpperCase();
@@ -1327,18 +1501,26 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
         const token = await newSession(db, userId, req);
         return new Response(null, { status: 303, headers: { location: "/onboarding", "set-cookie": sessionCookie(token) } });
       } catch (e: any) {
-        return html(signupPage("Signup failed: " + String(e).slice(0, 200)), 500);
+        const t = csrfToken(req); return html(signupPage("Signup failed: " + String(e).slice(0, 200), String(f.industry || ""), t), 500, NO_STORE(t));
       } finally { await db.end().catch(() => {}); }
     }
 
     if (path === "/login") {
-      if (req.method === "GET") return html(loginPage());
+      if (req.method === "GET") {
+        const t = csrfToken(req);
+        const notice = url.searchParams.get("reset") === "done" ? "Password changed. Sign in with your new password." : "";
+        return html(loginPage("", t, notice), 200, NO_STORE(t));
+      }
       const f = await formData(req);
+      if (!csrfValid(req, f)) { const t = csrfToken(req); return html(loginPage("Your page expired. Please try again.", t), 403, NO_STORE(t)); }
       const db = pool(env);
       try {
         // Block networks already over the failed-attempt budget BEFORE running
         // bcrypt (cheap check first), then count only failures.
-        if (await rateLimitExceeded(db, "login", req, 20)) return html(loginPage("Too many failed attempts from this network today - please try again tomorrow."), 429);
+        if (await rateLimitExceeded(db, "login", req, 20)) { const t = csrfToken(req); return html(loginPage("Too many failed attempts from this network today - please try again tomorrow.", t), 429, NO_STORE(t)); }
+        // Per-account block: six wrong passwords in a row must stop, not just slow down.
+        const acctKey = `loginfail:${await sha256hex(String(f.email || "").trim().toLowerCase())}:${hourBucket()}`;
+        if (await keyCount(db, acctKey) >= 5) { const t = csrfToken(req); return html(loginPage("Too many wrong passwords for this account. Try again in up to an hour, or reset your password.", t), 429, NO_STORE(t)); }
         const r = await db.query(`SELECT id,password,totp_enabled FROM accounts_user WHERE lower(email)=lower($1) AND is_active`, [(f.email || "").trim()]);
         const row = r.rows[0];
         let ok = false;
@@ -1346,7 +1528,8 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
           const v = await db.query(VERIFY_SQL, [f.password || "", row.password.slice("bcrypt_sha256$".length)]);
           ok = v.rows[0]?.ok === true;
         }
-        if (!ok) { await rateLimited(db, "login", req, 20); return html(loginPage("Wrong email or password."), 401); }
+        if (!ok) { await bumpKey(db, acctKey); await rateLimited(db, "login", req, 20); const t = csrfToken(req); return html(loginPage("Wrong email or password.", t), 401, NO_STORE(t)); }
+        await clearKey(db, acctKey);
         const token = await newSession(db, row.id, req);
         return new Response(null, { status: 303, headers: { location: "/", "set-cookie": sessionCookie(token) } });
       } finally { await db.end().catch(() => {}); }
