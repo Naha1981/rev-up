@@ -68,6 +68,7 @@ import SparkMD5 from "spark-md5";
 import { wifiCardPage } from "./wificard";
 import { menuManagePage, ordersPage, publicMenuHtml, createOrder, loadMenu } from "./menu";
 import { handleChatAppRoute } from "./chatapp";
+import { deleteTenant, tenantCounts } from "./account-deletion";
 import { freeAiGenerate, rejectInventedPrices, FACT_RULES } from "./freeai";
 import {ensureSpecialists,specialistSources,requiredEvidence,runSpecialist,specialistsPageBody} from "./specialists";
 import {TEAM_AGENTS} from "./socialteam";
@@ -482,6 +483,35 @@ export async function dashboardPage(db:Pool,user:any,mem:any,msg=''):Promise<str
   ${!needs?'<div class="attention-empty"><h3>You are up to date</h3><p>No conversations, booking requests or posts need your attention.</p><a class="attention-action" href="/customers">View customers</a></div>':''}</section>
   <section class="journey-section"><h2>Your business</h2><div class="tool-list">${toolRow('/customers','Customers','Messages, enquiries and follow ups')}${toolRow('/work','Bookings and quotes','Upcoming work and prices to send')}${toolRow('/growth','Posts and reviews','Stay visible and build customer trust')}${toolRow('/settings','Settings','Business details, connections and your plan')}</div></section></div>`,user);
 }
+// The delete-account page: exactly what goes, then a confirmation that needs a
+// typed word and the password. POPIA erasure, in the product's own look.
+export function deleteAccountPage(user:any, org:any, counts:Record<string,number>, others:number, error:string):string{
+  const n=(v:number|undefined)=>Number(v||0).toLocaleString('en-ZA');
+  const rows:[string,string][]=[
+    ['Your login and profile', `${esc(user.email)}, your name, your password and every open session`],
+    ['Your business', `${esc(org.org_name)} and its RevUp workspace`],
+    ['Customers', `${n(counts.contacts)} customer contacts and ${n(counts.messages)} WhatsApp messages`],
+    ['Work', `${n(counts.bookings)} bookings and quotes`],
+    ['Posts and pages', `${n(counts.posts)} posts, ${n(counts.pages)} landing pages and ${n(counts.media)} photos`],
+    ['Connections', `${n(counts.channels)} connected channels, including your WhatsApp connection`],
+    ['Plan and payments', 'Your plan, its payment reference and the payment records against it'],
+  ];
+  const table = `<table>${rows.map(([what,detail])=>`<tr><th style="width:34%">${what}</th><td>${detail}</td></tr>`).join('')}</table>`;
+  const blocked = others>0;
+  const form = blocked ? '' : `<form method="post" action="/settings/delete">
+<label>Type DELETE<input name="confirm" autocomplete="off" spellcheck="false" autocapitalize="characters" maxlength="20" required></label>
+<label>Your password<input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit" style="background:#DC2626;color:#fff">Delete everything permanently</button>
+</form>
+<p class="section-help"><a href="/settings">Cancel and go back to settings</a></p>`;
+  return `<p class="page-intro">This closes your RevUp account and permanently deletes everything listed here. It cannot be undone, and once it is done we cannot bring any of it back.</p>
+${error?`<p class="bad" role="alert">${esc(error)}</p>`:''}
+<div class="card"><h2 style="margin-top:0">What gets deleted</h2>${table}
+<p class="mut">Nothing on this list is kept after the deletion. The WhatsApp number and the social pages you connected are yours - they stay yours, we just stop using them.</p></div>
+<div class="card"><h2 style="margin-top:0">Confirm you want this</h2>
+<p>Type <b>DELETE</b> and enter your password. Both are needed, so a stray click cannot close your business.</p>${form}</div>`;
+}
+
 export async function journeyHubPage(kind:string,user:any,db:Pool,mem:any):Promise<string>{
   let recent='';
   if(kind==='customers'){
@@ -505,7 +535,7 @@ export async function journeyHubPage(kind:string,user:any,db:Pool,mem:any):Promi
     body=`<div class="next-action"><h2>Your words. Your approval.</h2><p>Review posts before they are shared on your connected channels.</p><a href="/approvals">Review waiting posts</a></div><div class="tool-list">${toolRow('/posts','Social posts','Drafts, scheduled posts and published posts')}${toolRow('/channels','Social channels','Connect Facebook, Instagram, TikTok, LinkedIn or YouTube')}${toolRow('/reviews','Customer reviews','Request feedback and track review links')}</div>${disclosure('Create and organise content',toolRow('/posts/new','Write a post','Create a caption for your channels')+toolRow('/team','Content team','Research, writing and review')+toolRow('/media','Photos','Keep your business images together'))}${disclosure('Find your next opportunity',toolRow('/competitors','Competitor watch','Prices, promotions and opportunities')+toolRow('/radar','Industry ideas','Current stories and ideas for your business')+toolRow('/campaigns','Customer campaigns','Approved messages to consenting customers')+toolRow('/analytics','Results','Messages, posts and review link activity'))}`;
   } else {
     title='Settings';intro='Make RevUp fit your business.';
-    body=`<div class="tool-list">${toolRow('/setup','Setup checklist','Your five steps to getting started')}${toolRow('/onboarding','Business details','Business type, website, hours and goals')}${toolRow('/receptionist/connect','WhatsApp connection','Connect your own business number')}${toolRow('/channels','Social channels','Connect the pages your approved posts go to')}${toolRow('/bookings','Calendar connection','Manage the calendar for your bookings')}${toolRow('/billing','Plan and payments','Monthly plan, payment link and status')}</div>${disclosure('More business tools',toolRow('/assistant','Your WhatsApp assistant','Private help for the business owner')+toolRow('/support','Help with your business','Answers grounded in your business records')+toolRow('/switch','Switch business','Choose a business you can access'))}<form method="post" action="/logout"><button class="link">Log out</button></form><p class="section-help"><a href="/legal/privacy/">Privacy</a> &nbsp; <a href="/legal/terms/">Terms</a></p>`;
+    body=`<div class="tool-list">${toolRow('/setup','Setup checklist','Your five steps to getting started')}${toolRow('/onboarding','Business details','Business type, website, hours and goals')}${toolRow('/receptionist/connect','WhatsApp connection','Connect your own business number')}${toolRow('/channels','Social channels','Connect the pages your approved posts go to')}${toolRow('/bookings','Calendar connection','Manage the calendar for your bookings')}${toolRow('/billing','Plan and payments','Monthly plan, payment link and status')}</div>${disclosure('More business tools',toolRow('/assistant','Your WhatsApp assistant','Private help for the business owner')+toolRow('/support','Help with your business','Answers grounded in your business records')+toolRow('/switch','Switch business','Choose a business you can access'))}${disclosure('Close your account',toolRow('/settings/delete','Delete account and data','Permanently delete your account and everything RevUp holds for your business'))}<form method="post" action="/logout"><button class="link">Log out</button></form><p class="section-help"><a href="/legal/privacy/">Privacy</a> &nbsp; <a href="/legal/terms/">Terms</a></p>`;
   }
   return layout(title,`<p class="page-intro">${intro}</p>${recent}${body}`,user);
 }
@@ -1284,6 +1314,13 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
       return html(layout(kind === "terms" ? "Terms of Service" : "Privacy Policy", legalPage(kind)));
     }
 
+    if (path === "/account-deleted") {
+      return html(layout("Account deleted", `<div class="card"><h2 style="margin-top:0">Your account is deleted</h2>
+<p>Your RevUp login, your business and its data are gone from our database. The login no longer works.</p>
+<p class="mut">If you ever want to come back, you can start again with a new account.</p></div>
+<p><a class="btn btn-primary" href="/signup">Start again</a></p>`));
+    }
+
     if (path === "/signup") {
       if (req.method === "GET") return html(signupPage("",url.searchParams.get("industry")||""));
       {
@@ -1469,6 +1506,62 @@ async function handle(req: Request, env: Env,ctx?:ContinuationContext): Promise<
       const permission=requiredWorkspacePermission(path,req.method);
       if(permission && !hasWorkspacePermission(mem,permission))return html(layout("Not allowed",'<p>Your role does not allow this action. Ask your business owner for access.</p><a href="/">Back to Home</a>',user),403);
       user._cur_ws = mem.workspace_name; user._ws_count = (mem.workspaces || []).length; user._goals = Array.isArray(mem.goals) ? mem.goals : [];
+
+      if (path === "/settings/delete") {
+        const orgRow = await db.query(
+          `SELECT o.id AS org_id, o.name AS org_name,
+                  (SELECT count(*)::int FROM members_org_membership m2 WHERE m2.organization_id=o.id) AS members
+           FROM organizations_organization o
+           JOIN members_org_membership m ON m.organization_id=o.id
+           WHERE m.user_id=$1 AND o.deleted_at IS NULL LIMIT 1`, [user.id]);
+        const org = orgRow.rows[0];
+        if (!org) return html(layout("Delete your account", `<div class="card"><p class="bad">We could not find a business on this login.</p><p><a href="/support">Contact us</a> and we will close it for you.</p></div>`, user), 404);
+        const wsRows = await db.query(`SELECT id FROM workspaces_workspace WHERE organization_id=$1`, [org.org_id]);
+        const wsIds = wsRows.rows.map((r: any) => r.id);
+        const others = Number(org.members || 1) - 1;
+
+        if (req.method === "GET") {
+          const counts = await tenantCounts(db, wsIds, org.org_id);
+          return html(layout("Delete your account", deleteAccountPage(user, org, counts, others, ""), user));
+        }
+
+        if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+        if (req.headers.get("origin") !== base) return html("That request did not come from this site.", 403);
+        if (others > 0) {
+          const counts = await tenantCounts(db, wsIds, org.org_id);
+          return html(layout("Delete your account", deleteAccountPage(user, org, counts, others, `This business has ${others} other ${others === 1 ? "person" : "people"} on it. Deleting the account would delete their work too. Take them off the business in Team members first, then come back.`), user), 403);
+        }
+        if (await rateLimitExceeded(db, "delete-account", req, 10)) {
+          return html(layout("Delete your account", `<div class="card"><p class="bad">Too many attempts from this network today. Try again tomorrow.</p><p><a href="/settings">Back to settings</a></p></div>`, user), 429);
+        }
+        const f = await formData(req);
+        const typed = String(f.confirm || "").trim();
+        const pw = String(f.password || "");
+        const pwRow = await db.query(`SELECT password FROM accounts_user WHERE id=$1`, [user.id]);
+        const stored = String(pwRow.rows[0]?.password || "");
+        let pwOk = false;
+        if (stored.startsWith("bcrypt_sha256$") && pw) {
+          const v = await db.query(VERIFY_SQL, [pw, stored.slice("bcrypt_sha256$".length)]);
+          pwOk = v.rows[0]?.ok === true;
+        }
+        if (typed !== "DELETE" || !pwOk) {
+          await rateLimited(db, "delete-account", req, 10);
+          const counts = await tenantCounts(db, wsIds, org.org_id);
+          const why = typed !== "DELETE" ? "Type DELETE in capitals to confirm." : "That password is not right.";
+          return html(layout("Delete your account", deleteAccountPage(user, org, counts, others, why), user), 400);
+        }
+        const client = await db.connect();
+        try {
+          await deleteTenant(client, { orgId: org.org_id, workspaceIds: wsIds, userIds: [user.id] });
+        } catch (e: any) {
+          console.error("account deletion failed", e);
+          return html(layout("Delete your account", `<div class="card"><h2 style="margin-top:0">Nothing was deleted</h2><p class="bad">The deletion stopped and was rolled back, so your account and data are exactly as they were.</p><p class="mut">Please try again. If it keeps stopping, contact us and we will delete it by hand.</p><p><a href="/settings">Back to settings</a></p></div>`, user), 500);
+        } finally { client.release(); }
+        const res = new Response(null, { status: 303, headers: { location: "/account-deleted" } });
+        res.headers.append("set-cookie", "cf_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+        res.headers.append("set-cookie", "cf_ws=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+        return res;
+      }
 
       if (path === "/pages") {
         await ensurePageTables(db);
